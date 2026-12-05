@@ -24,14 +24,14 @@ bun test                             # Test
 ```
 ethos-cli/
 ├── src/
-│   ├── commands/           # login, logout, whoami + 37 commands across 13 topics
+│   ├── commands/           # login, logout, whoami + 39 commands across 13 topics
 │   │   ├── auction/        # active, info, list
 │   │   ├── broker/         # info, list
 │   │   ├── config/         # get, path, set
 │   │   ├── listing/        # info, list, voters
 │   │   ├── market/         # featured, holders, info, list
 │   │   ├── nft/            # list
-│   │   ├── review/         # info, list, votes
+│   │   ├── review/         # archive, info, list, restore, votes
 │   │   ├── score/          # status
 │   │   ├── slash/          # info, list, votes
 │   │   ├── user/           # activity, info, invitations, search, summary

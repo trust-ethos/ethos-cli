@@ -544,6 +544,28 @@ export interface ApiKeyInfo {
   scopes: string[];
 }
 
+export type ReviewModerationAction = 'archive' | 'restore';
+
+/** Give `reviewIds` or `authorProfileId`, not both. */
+export interface ReviewModerationInput {
+  authorProfileId?: number;
+  reason: string;
+  reviewIds?: number[];
+}
+
+export type ReviewModerationSkipReason =
+  | 'already_archived_for_abuse'
+  | 'archived_on_chain'
+  | 'author_blocked'
+  | 'not_archived_for_abuse'
+  | 'not_indexed';
+
+export interface ReviewModerationResult {
+  changed: number[];
+  notFound: number[];
+  skipped: { reason: ReviewModerationSkipReason; reviewId: number }[];
+}
+
 export interface EchoClientOptions {
   /** Overrides the API URL from the config file. */
   apiUrl?: string;
@@ -866,6 +888,37 @@ export class EchoClient {
 
   async getXpTotal(userkey: string): Promise<number> {
     return this.request<number>(`/api/v2/xp/user/${encodeURIComponent(userkey)}`, 'XP Balance');
+  }
+
+  /**
+   * Archives reviews for abuse, or restores them, in Ethos’s database. Needs an admin’s key with the
+   * `moderation` or `all:all` scope.
+   */
+  async moderateReviews(
+    apiKey: string,
+    action: ReviewModerationAction,
+    input: ReviewModerationInput,
+  ): Promise<ReviewModerationResult> {
+    const path = `/api/v2/admin/reviews/${action}`;
+    try {
+      return await this.request<ReviewModerationResult>(path, 'Review moderation', {
+        body: JSON.stringify(input),
+        headers: apiKeyHeader(apiKey),
+        method: 'POST',
+      });
+    } catch (error) {
+      // `request` reads a 404 as a user to search for; here it is the author profile or the route.
+      if (error instanceof NotFoundError) {
+        throw new APIError(
+          input.authorProfileId === undefined
+            ? `${this.baseUrl} has no ${path} yet.`
+            : `There is no profile ${input.authorProfileId}, or ${this.baseUrl} has no ${path} yet.`,
+          404,
+        );
+      }
+
+      throw error;
+    }
   }
 
   async resolveUser(identifier: string): Promise<EthosUser> {
