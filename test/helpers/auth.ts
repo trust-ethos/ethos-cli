@@ -21,6 +21,7 @@ export const keyInfo: ApiKeyInfo = {
 };
 
 export interface FetchCall {
+  body?: string;
   headers: Record<string, string>;
   method: string;
   url: string;
@@ -58,6 +59,7 @@ export function mockFetch(handler: FetchHandler): { calls: FetchCall[]; restore(
     if (url.startsWith('http://127.0.0.1')) return realFetch(input, init);
 
     const call: FetchCall = {
+      body: typeof init?.body === 'string' ? init.body : undefined,
       headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>)),
       method: init?.method ?? 'GET',
       url,
