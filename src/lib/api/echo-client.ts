@@ -917,12 +917,12 @@ export class EchoClient {
         method: 'POST',
       });
     } catch (error) {
-      // `request` reads a 404 as a user to search for; here it is the author profile or the route.
+      // `request` reads a 404 as a user to search for; here it is the author profile, or a server without the route.
       if (error instanceof NotFoundError) {
         throw new APIError(
           input.authorProfileId === undefined
-            ? `${this.baseUrl} has no ${path} yet.`
-            : `There is no profile ${input.authorProfileId}, or ${this.baseUrl} has no ${path} yet.`,
+            ? `${this.baseUrl} has no ${path}.`
+            : `There is no profile ${input.authorProfileId}.`,
           404,
         );
       }

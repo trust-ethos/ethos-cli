@@ -9,7 +9,7 @@ export default class ReviewRestore extends ReviewModerationCommand {
   ];
   static flags = ReviewModerationCommand.flags;
   static strict = false;
-  static summary = 'Restore reviews archived for abuse (admins)';
+  static summary = 'Restore reviews a moderator archived (admins)';
   static usage = '<%= command.id %> [REVIEW_ID...] --reason <value> [--author <value>]';
   protected readonly action = 'restore';
 }
