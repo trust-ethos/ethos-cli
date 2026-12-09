@@ -1,7 +1,9 @@
+import { Command } from '@oclif/core';
 import { runCommand } from '@oclif/test';
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 
 import type { ReviewModerationResult } from '../../../src/lib/api/echo-client.js';
+
 import { saveCredential } from '../../../src/lib/config/credentials.js';
 import { API_URL, captureLog, type FetchCall, keyInfo, mockFetch, useTempHome } from '../../helpers/auth.js';
 
@@ -116,6 +118,24 @@ describe('review archive and restore', () => {
     expect(api.calls).toHaveLength(2);
     expect(log.text()).toContain('Archived 1 review: #5');
     expect(log.text()).toContain('Admins only.');
+    expect(error?.oclif?.exit).toBe(1);
+  });
+
+  test('with --json, a later page failing leaves stdout one JSON object with the last cursor, and the error on stderr', async () => {
+    replies = [
+      { body: { ...EMPTY, changed: [5], nextReviewId: 5 }, status: 200 },
+      { body: { code: 'FORBIDDEN', message: 'Admins only.' }, status: 403 },
+    ];
+    const stderr: string[] = [];
+    const spy = spyOn(Command.prototype, 'logToStderr').mockImplementation((message?: string) => {
+      stderr.push(message ?? '');
+    });
+
+    const { error } = await runCommand(['review', 'archive', '--author', '56675', '--reason', 'x', '--json']);
+    spy.mockRestore();
+
+    expect(JSON.parse(log.text())).toEqual({ ...EMPTY, changed: [5], nextReviewId: 5 });
+    expect(stderr.join('\n')).toContain('Admins only.');
     expect(error?.oclif?.exit).toBe(1);
   });
 

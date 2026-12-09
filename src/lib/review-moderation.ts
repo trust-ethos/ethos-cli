@@ -71,9 +71,17 @@ export abstract class ReviewModerationCommand extends Command {
       await moderate(new EchoClient({ apiUrl }), resolved.credential.token, { action: this.action, input }, result);
     } catch (error) {
       if (!(error instanceof Error)) throw error;
-      // The calls before the error saved their changes, so say what they did.
-      if (!isEmpty(result)) this.log(flags.json ? output(result) : formatResult(this.action, result), '');
-      this.log(formatError(explain(error), flags.verbose));
+      // The calls before the error saved their changes, so say what they did. With --json, stdout stays one
+      // JSON object, whose nextReviewId is where an author's run stopped, and the error goes to stderr.
+      const message = formatError(explain(error), flags.verbose);
+      if (flags.json) {
+        if (!isEmpty(result)) this.log(output(result));
+        this.logToStderr(message);
+      } else {
+        if (!isEmpty(result)) this.log(formatResult(this.action, result), '');
+        this.log(message);
+      }
+
       this.exit(1);
     }
 
@@ -149,6 +157,7 @@ function isEmpty(result: ReviewModerationResult): boolean {
 
 function add(total: ReviewModerationResult, page: ReviewModerationResult): void {
   total.changed.push(...page.changed);
+  total.nextReviewId = page.nextReviewId;
   total.notFound.push(...page.notFound);
   total.scoresNotQueued.push(...page.scoresNotQueued.filter((userkey) => !total.scoresNotQueued.includes(userkey)));
   total.skipped.push(...page.skipped);
