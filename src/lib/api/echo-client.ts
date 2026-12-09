@@ -544,6 +544,38 @@ export interface ApiKeyInfo {
   scopes: string[];
 }
 
+export type ReviewModerationAction = 'archive' | 'restore';
+
+/**
+ * Give `reviewIds` (at most 500) or `authorProfileId`, not both. An author’s reviews come 500 a call:
+ * pass the last call’s `nextReviewId` as `afterReviewId`.
+ */
+export interface ReviewModerationInput {
+  afterReviewId?: number;
+  authorProfileId?: number;
+  reason: string;
+  reviewIds?: number[];
+}
+
+export type ReviewModerationSkipReason =
+  | 'already_blocked'
+  | 'already_moderated'
+  | 'author_blocked'
+  | 'not_indexed'
+  | 'not_moderated';
+
+export interface ReviewModerationResult {
+  changed: number[];
+  /** The `afterReviewId` for an author’s next page, or null when none is left. */
+  nextReviewId: null | number;
+  notFound: number[];
+  /** Userkeys whose score recalculation could not be queued after the change was saved. */
+  scoresNotQueued: string[];
+  skipped: { reason: ReviewModerationSkipReason; reviewId: number }[];
+  /** Restored from moderation, but still archived because their author archived them on chain. */
+  stillArchivedOnChain: number[];
+}
+
 export interface EchoClientOptions {
   /** Overrides the API URL from the config file. */
   apiUrl?: string;
@@ -866,6 +898,37 @@ export class EchoClient {
 
   async getXpTotal(userkey: string): Promise<number> {
     return this.request<number>(`/api/v2/xp/user/${encodeURIComponent(userkey)}`, 'XP Balance');
+  }
+
+  /**
+   * Archives reviews for abuse, or restores them, in Ethos’s database. Needs an admin’s key with the
+   * `moderation` or `all:all` scope.
+   */
+  async moderateReviews(
+    apiKey: string,
+    action: ReviewModerationAction,
+    input: ReviewModerationInput,
+  ): Promise<ReviewModerationResult> {
+    const path = `/api/v2/admin/reviews/${action}`;
+    try {
+      return await this.request<ReviewModerationResult>(path, 'Review moderation', {
+        body: JSON.stringify(input),
+        headers: apiKeyHeader(apiKey),
+        method: 'POST',
+      });
+    } catch (error) {
+      // `request` reads a 404 as a user to search for; here it is the author profile, or a server without the route.
+      if (error instanceof NotFoundError) {
+        throw new APIError(
+          input.authorProfileId === undefined
+            ? `${this.baseUrl} has no ${path}.`
+            : `There is no profile ${input.authorProfileId}.`,
+          404,
+        );
+      }
+
+      throw error;
+    }
   }
 
   async resolveUser(identifier: string): Promise<EthosUser> {

@@ -83,7 +83,7 @@
         "description": "Query NFTs owned by users"
       },
       "review": {
-        "description": "Query reviews and votes"
+        "description": "Query reviews and votes, and archive abusive ones (admins)"
       },
       "score": {
         "description": "Query score calculation status"
