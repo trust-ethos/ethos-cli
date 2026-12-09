@@ -546,24 +546,34 @@ export interface ApiKeyInfo {
 
 export type ReviewModerationAction = 'archive' | 'restore';
 
-/** Give `reviewIds` or `authorProfileId`, not both. */
+/**
+ * Give `reviewIds` (at most 500) or `authorProfileId`, not both. An author’s reviews come 500 a call:
+ * pass the last call’s `nextReviewId` as `afterReviewId`.
+ */
 export interface ReviewModerationInput {
+  afterReviewId?: number;
   authorProfileId?: number;
   reason: string;
   reviewIds?: number[];
 }
 
 export type ReviewModerationSkipReason =
-  | 'already_archived_for_abuse'
-  | 'archived_on_chain'
+  | 'already_blocked'
+  | 'already_moderated'
   | 'author_blocked'
-  | 'not_archived_for_abuse'
-  | 'not_indexed';
+  | 'not_indexed'
+  | 'not_moderated';
 
 export interface ReviewModerationResult {
   changed: number[];
+  /** The `afterReviewId` for an author’s next page, or null when none is left. */
+  nextReviewId: null | number;
   notFound: number[];
+  /** Userkeys whose score recalculation could not be queued after the change was saved. */
+  scoresNotQueued: string[];
   skipped: { reason: ReviewModerationSkipReason; reviewId: number }[];
+  /** Restored from moderation, but still archived because their author archived them on chain. */
+  stillArchivedOnChain: number[];
 }
 
 export interface EchoClientOptions {

@@ -11,5 +11,5 @@ export default class ReviewRestore extends ReviewModerationCommand {
   static strict = false;
   static summary = 'Restore reviews archived for abuse (admins)';
   static usage = '<%= command.id %> [REVIEW_ID...] --reason <value> [--author <value>]';
-protected readonly action = 'restore';
+  protected readonly action = 'restore';
 }

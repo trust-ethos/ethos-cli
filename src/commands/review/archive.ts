@@ -12,5 +12,5 @@ export default class ReviewArchive extends ReviewModerationCommand {
   static strict = false;
   static summary = 'Archive abusive reviews in Ethos’s database (admins)';
   static usage = '<%= command.id %> [REVIEW_ID...] --reason <value> [--author <value>]';
-protected readonly action = 'archive';
+  protected readonly action = 'archive';
 }
