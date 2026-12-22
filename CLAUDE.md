@@ -259,12 +259,15 @@ Environment override: `ETHOS_API_URL=http://localhost:4000 ethos user info ...`
 
 ## Build & Release
 
+Local checks only; none of these publish anything:
+
 ```bash
 bun run build           # TypeScript → JavaScript
 bun run prepack         # Generate manifest + README
 bun run build:binaries  # Build platform tarballs (uses oclif pack)
-npm publish             # Publish to npm
 ```
+
+To release, bump `version` in `package.json` in a pull request. Merging it to `main` runs `.github/workflows/release.yml`, which sees the version has no tag yet and publishes to npm, GitHub Releases (with the platform tarballs) and the Homebrew tap (`trust-ethos/homebrew-tap`). Don't publish from a laptop.
 
 ## Distribution
 
@@ -281,7 +284,7 @@ curl -fsSL https://raw.githubusercontent.com/trust-ethos/ethos-cli/main/scripts/
 ```
 Installs to `~/.ethos/` with auto-updates enabled.
 
-### Homebrew (requires tap setup)
+### Homebrew
 ```bash
 brew tap trust-ethos/tap
 brew install ethos
