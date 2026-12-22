@@ -12,6 +12,7 @@ const TOOLS = ['sh', 'uname', 'tr', 'grep', 'sed', 'awk', 'tar', 'gzip', 'mkdir'
 const PLATFORM = `${process.platform}-${process.arch}`;
 const TAG = 'v9.9.9';
 const ASSET = `ethos-${TAG}-abc1234-${PLATFORM}.tar.gz`;
+const ALLOWED_TOP_LEVEL = ['bin', 'cache', 'current', 'updates', 'versions'];
 
 const FAKE_CURL = `#!/bin/sh
 echo "curl $*" >> "$FAKE_DIR/calls.log"
@@ -122,11 +123,20 @@ function earlierInstall(): string {
   return dir;
 }
 
+// The agreed ~/.ethos layout: nothing else at the top level, and the
+// temporary folder in updates/ is gone once the script has ended.
+function expectNoTemporaryFilesLeft(): void {
+  const stray = readdirSync(join(home, '.ethos')).filter(name => !ALLOWED_TOP_LEVEL.includes(name));
+  expect(stray).toEqual([]);
+  const updates = join(home, '.ethos', 'updates');
+  expect(existsSync(updates) ? readdirSync(updates) : []).toEqual([]);
+}
+
 function expectEarlierInstallUntouched(dir: string): void {
   expect(readlinkSync(join(home, '.ethos', 'current'))).toBe(dir);
   expect(readdirSync(join(home, '.ethos', 'versions'))).toEqual(['v0.0.1']);
   expect(spawnSync(join(home, '.ethos', 'current', 'bin', 'ethos'), { encoding: 'utf8' }).stdout).toContain('0.0.1');
-  expect(readdirSync(join(home, '.ethos')).filter(name => name.startsWith('.install'))).toEqual([]);
+  expectNoTemporaryFilesLeft();
 }
 
 beforeEach(() => {
@@ -155,11 +165,16 @@ describe('scripts/install.sh', () => {
       expect(result.stdout).toContain(`Verified SHA-256 ${sha256(tarball)}`);
       expect(readlinkSync(join(home, '.ethos', 'current'))).toBe(join(home, '.ethos', 'versions', TAG));
       expect(spawnSync(join(home, '.ethos', 'bin', 'ethos'), { encoding: 'utf8' }).stdout).toContain('fake ethos 9.9.9');
-      expect(readdirSync(join(home, '.ethos')).filter(name => name.startsWith('.install'))).toEqual([]);
+      expect(readdirSync(join(home, '.ethos')).sort()).toEqual(['bin', 'current', 'updates', 'versions']);
+      expectNoTemporaryFilesLeft();
       // HTTPS is required of curl on the first request and on every redirect
       expect(result.calls).toContain('--proto =https --proto-redir =https');
-      // downloads go to a private, randomly named folder inside the install, not a fixed /tmp name
-      expect(result.calls).toMatch(new RegExp(`-o ${home}/\\.ethos/\\.install\\.[A-Za-z0-9]{6}/ethos\\.tar\\.gz`));
+      // both downloads go to a private, randomly named folder in ~/.ethos/updates, not a fixed /tmp name
+      const work = `${home}/\\.ethos/updates/install\\.[A-Za-z0-9]{6}`;
+      expect(result.calls).toMatch(new RegExp(`-o ${work}/release\\.json`));
+      expect(result.calls).toMatch(new RegExp(`-o ${work}/ethos\\.tar\\.gz`));
+      // and never to the top level of ~/.ethos or anywhere else
+      expect(result.calls.match(/-o \S+/g)!.every(arg => arg.startsWith(`-o ${home}/.ethos/updates/install.`))).toBe(true);
     });
   }
 
@@ -242,6 +257,8 @@ describe('scripts/install.sh', () => {
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(spawnSync(join(home, '.ethos', 'bin', 'ethos'), { encoding: 'utf8' }).stdout).toContain('fake ethos 9.9.9');
+    expect(result.calls).toMatch(new RegExp(`-O ${home}/\\.ethos/updates/install\\.[A-Za-z0-9]{6}/ethos\\.tar\\.gz`));
+    expectNoTemporaryFilesLeft();
   });
 
   test('with wget, a redirect to http is refused', () => {

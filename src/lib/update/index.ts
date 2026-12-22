@@ -25,6 +25,9 @@ const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
+const STALE_WORK_DIR_MS = 24 * 60 * 60 * 1000;
+// Work folders in ~/.ethos/updates: installRelease's mkdtemp and install.sh's mktemp.
+const WORK_DIR_PATTERN = /^(download-|install\.)/;
 
 // Hosts a GitHub release download is served from: github.com answers with a
 // redirect to its asset storage host. Nothing else is followed.
@@ -439,14 +442,19 @@ export function getPendingUpdate(): null | { path: string; version: string; } {
   return null;
 }
 
-/** Points ~/.ethos/current at an installed version; the link is replaced in one rename. */
+/**
+ * Points ~/.ethos/current at an installed version. The new link is made under
+ * ~/.ethos/updates (the one folder that holds temporary files, on the same
+ * disk) and replaces `current` in one rename.
+ */
 export function activateVersion(version: string): void {
   if (!isValidVersion(version)) throw new Error('Refusing update: malformed version');
   const target = versionDir(version);
   if (!lstatSync(target).isDirectory()) throw new Error(`v${version} is not installed`);
 
   const link = currentLink();
-  const tmp = `${link}.${randomBytes(6).toString('hex')}.tmp`;
+  mkdirSync(updateDir(), { recursive: true });
+  const tmp = join(updateDir(), `current-${randomBytes(6).toString('hex')}.tmp`);
   symlinkSync(target, tmp);
   try {
     renameSync(tmp, link);
@@ -523,6 +531,31 @@ function cleanupOldVersions(keepVersion: string): void {
         const verPath = join(versionsDir(), ver);
         rmSync(verPath, { force: true, recursive: true });
       }
+    }
+  } catch {}
+
+  cleanupStaleWorkDirs();
+}
+
+/**
+ * Removes work folders that an interrupted download (download-*) or install.sh
+ * run (install.*) left in ~/.ethos/updates. Only folders with those names that
+ * are more than a day old: a download still running, pending.json and
+ * version-cache.json are never touched.
+ */
+function cleanupStaleWorkDirs(): void {
+  try {
+    if (!existsSync(updateDir())) return;
+
+    for (const name of readdirSync(updateDir())) {
+      if (!WORK_DIR_PATTERN.test(name)) continue;
+      const path = join(updateDir(), name);
+      try {
+        const stat = lstatSync(path);
+        if (stat.isDirectory() && Date.now() - stat.mtimeMs > STALE_WORK_DIR_MS) {
+          rmSync(path, { force: true, recursive: true });
+        }
+      } catch {}
     }
   } catch {}
 }

@@ -10,12 +10,14 @@ import {
   readlinkSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+  activateVersion,
   applyPendingUpdate,
   checkForUpdate,
   getPendingUpdate,
@@ -206,6 +208,68 @@ describe('re-running the command after a pending update', () => {
   });
 });
 
+describe('switching current to another version', () => {
+  test('the temporary link is made in updates/ and current ends on the new version', () => {
+    makeVersion(NEW);
+    // updates/ does not have to exist beforehand
+    rmSync(join(ethos, 'updates'), { force: true, recursive: true });
+    // `current` as a real folder cannot be replaced by a rename, so the first
+    // attempt fails and its error names the link it tried to move into place.
+    rmSync(join(ethos, 'current'));
+    mkdirSync(join(ethos, 'current', 'bin'), { recursive: true });
+
+    let failure: undefined | { dest?: string; path?: string };
+    try {
+      activateVersion(NEW);
+    } catch (error) {
+      failure = error as { dest?: string; path?: string };
+    }
+
+    expect(failure?.dest).toBe(join(ethos, 'current'));
+    expect(failure?.path).toMatch(new RegExp(`^${join(ethos, 'updates')}/current-[0-9a-f]{12}\\.tmp$`));
+    // the failed attempt cleaned up after itself and left nothing at the top level
+    expect(readdirSync(join(ethos, 'updates'))).toEqual([]);
+    expect(readdirSync(ethos).sort()).toEqual(['current', 'updates', 'versions']);
+
+    rmSync(join(ethos, 'current'), { recursive: true });
+    symlinkSync(versionPath(OLD), join(ethos, 'current'));
+    activateVersion(NEW);
+
+    expect(readlinkSync(join(ethos, 'current'))).toBe(versionPath(NEW));
+    expect(readlinkSync(join(ethos, 'bin', 'ethos'))).toBe(join(ethos, 'current', 'bin', 'ethos'));
+    expect(readdirSync(join(ethos, 'updates'))).toEqual([]);
+    expect(readdirSync(ethos).sort()).toEqual(['bin', 'current', 'updates', 'versions']);
+  });
+
+  test('applying an update removes work folders left in updates/ more than a day ago, and nothing else', () => {
+    const updates = join(ethos, 'updates');
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const age = (name: string): void => utimesSync(join(updates, name), twoDaysAgo, twoDaysAgo);
+
+    for (const name of ['download-old111', 'install.old222', 'download-recent', 'install.recent', 'something-else']) {
+      mkdirSync(join(updates, name, 'staging'), { recursive: true });
+      writeFileSync(join(updates, name, 'ethos.tar.gz'), 'partial');
+    }
+
+    writeFileSync(join(updates, 'version-cache.json'), JSON.stringify({ checkedAt: 1, latestVersion: NEW }));
+    writeFileSync(join(updates, 'download-notes'), 'a file, not a folder');
+    for (const name of ['download-old111', 'install.old222', 'something-else', 'version-cache.json', 'download-notes']) age(name);
+
+    makeVersion(NEW);
+    writeFileSync(join(updates, 'pending.json'), JSON.stringify({ path: versionPath(NEW), version: NEW }));
+    expect(applyPendingUpdate(join(versionPath(OLD), 'bin', 'node'))).toBe(true);
+
+    expect(readlinkSync(join(ethos, 'current'))).toBe(versionPath(NEW));
+    expect(readdirSync(updates).sort()).toEqual([
+      'download-notes',
+      'download-recent',
+      'install.recent',
+      'something-else',
+      'version-cache.json',
+    ]);
+  });
+});
+
 describe('pending.json is not trusted', () => {
   function expectRejected(pending: unknown): void {
     writeFileSync(join(ethos, 'updates', 'pending.json'), JSON.stringify(pending));
@@ -256,6 +320,9 @@ describe('downloading an update', () => {
 
     expect(applyPendingUpdate(join(versionPath(OLD), 'bin', 'node'))).toBe(true);
     expect(readlinkSync(join(ethos, 'current'))).toBe(versionPath(NEW));
+    // nothing temporary is left, in updates/ or at the top level of ~/.ethos
+    expect(readdirSync(join(ethos, 'updates'))).toEqual([]);
+    expect(readdirSync(ethos).sort()).toEqual(['bin', 'current', 'updates', 'versions']);
   });
 
   test('a redirect to http is refused', async () => {

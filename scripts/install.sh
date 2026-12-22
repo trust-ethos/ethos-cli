@@ -102,10 +102,11 @@ check_requirements() {
 }
 
 get_latest_version() {
-  # Private folder (random name, mode 0700) on the same disk as the install,
-  # so the finished version can be moved into place in one step.
-  mkdir -p "$INSTALL_DIR"
-  TMP_DIR=$(mktemp -d "$INSTALL_DIR/.install.XXXXXX") || error "Could not create a temporary folder in $INSTALL_DIR"
+  # Private folder (random name, mode 0700) in ~/.ethos/updates: on the same
+  # disk as the install, so the finished version can be moved into place in one
+  # step, and inside the one folder of ~/.ethos that holds temporary files.
+  mkdir -p "$INSTALL_DIR/updates"
+  TMP_DIR=$(mktemp -d "$INSTALL_DIR/updates/install.XXXXXX") || error "Could not create a temporary folder in $INSTALL_DIR/updates"
 
   RELEASE_JSON="$TMP_DIR/release.json"
   fetch "https://api.github.com/repos/$REPO/releases/latest" "$RELEASE_JSON" no || error "Could not determine latest version"
