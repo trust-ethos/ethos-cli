@@ -388,6 +388,12 @@ export function writePendingUpdate(version: string): void {
   renameSync(tmp, pendingFile());
 }
 
+/** What the detached downloader does: install, and only then leave pending.json for the next run. */
+export async function installPendingUpdate(release: ReleaseDownload, fetchImpl: typeof fetch = fetch): Promise<void> {
+  await installRelease(release, fetchImpl);
+  writePendingUpdate(release.version);
+}
+
 /**
  * Starts the detached downloader (background.js next to this file). The URL,
  * version and digest travel as arguments, never inside code or a shell string.
