@@ -1,27 +1,92 @@
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from 'node:fs';
 import { arch, homedir, platform } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const GITHUB_REPO = 'trust-ethos/ethos-cli';
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-const ETHOS_HOME = join(homedir(), '.ethos');
-const UPDATE_DIR = join(ETHOS_HOME, 'updates');
-const VERSIONS_DIR = join(ETHOS_HOME, 'versions');
-const CURRENT_LINK = join(ETHOS_HOME, 'current');
-const SAFE_BIN_DIR = join(ETHOS_HOME, 'bin');
-const CACHE_FILE = join(UPDATE_DIR, 'version-cache.json');
-const PENDING_FILE = join(UPDATE_DIR, 'pending.json');
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
+
+// Hosts a GitHub release download is served from: github.com answers with a
+// redirect to its asset storage host. Nothing else is followed.
+export const DOWNLOAD_HOSTS: readonly string[] = [
+  'github.com',
+  'release-assets.githubusercontent.com',
+  'objects.githubusercontent.com',
+];
+
+const VERSION_PATTERN = /^\d{1,5}\.\d{1,5}\.\d{1,5}$/;
+const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+let ethosHome = join(homedir(), '.ethos');
+
+/** Tests point the updater at a temporary folder instead of the real ~/.ethos. */
+export function setEthosHome(dir: string): void {
+  ethosHome = dir;
+}
+
+function updateDir(): string {
+  return join(ethosHome, 'updates');
+}
+
+function versionsDir(): string {
+  return join(ethosHome, 'versions');
+}
+
+function versionDir(version: string): string {
+  return join(versionsDir(), `v${version}`);
+}
+
+function currentLink(): string {
+  return join(ethosHome, 'current');
+}
+
+function cacheFile(): string {
+  return join(updateDir(), 'version-cache.json');
+}
+
+function pendingFile(): string {
+  return join(updateDir(), 'pending.json');
+}
+
+/** Only plain x.y.z is ever used in a path or passed to a command. */
+export function isValidVersion(version: unknown): version is string {
+  return typeof version === 'string' && VERSION_PATTERN.test(version);
+}
+
+export function isValidDigest(digest: unknown): digest is string {
+  return typeof digest === 'string' && DIGEST_PATTERN.test(digest);
+}
 
 export interface VersionCache {
   checkedAt: number;
+  digest?: string;
   downloadUrl?: string;
   latestVersion: string;
 }
 
 export interface UpdateInfo {
   currentVersion: string;
+  digest?: string;
   downloadUrl?: string;
   latestVersion: string;
   updateAvailable: boolean;
@@ -29,7 +94,15 @@ export interface UpdateInfo {
 
 export interface ReleaseAsset {
   browser_download_url: string;
+  digest?: null | string;
   name: string;
+}
+
+/** A release tarball and the SHA-256 GitHub recorded for it. */
+export interface ReleaseDownload {
+  digest: string;
+  downloadUrl: string;
+  version: string;
 }
 
 export interface GitHubRelease {
@@ -71,9 +144,10 @@ function ensureDir(dir: string): void {
 }
 
 export function refreshEthosBinSymlink(): void {
-  ensureDir(SAFE_BIN_DIR);
-  const symlinkPath = join(SAFE_BIN_DIR, 'ethos');
-  const target = join(CURRENT_LINK, 'bin', 'ethos');
+  const safeBinDir = join(ethosHome, 'bin');
+  ensureDir(safeBinDir);
+  const symlinkPath = join(safeBinDir, 'ethos');
+  const target = join(currentLink(), 'bin', 'ethos');
   try {
     if (existsSync(symlinkPath)) unlinkSync(symlinkPath);
     symlinkSync(target, symlinkPath);
@@ -82,17 +156,23 @@ export function refreshEthosBinSymlink(): void {
 
 function loadCache(): null | VersionCache {
   try {
-    if (existsSync(CACHE_FILE)) {
-      return JSON.parse(readFileSync(CACHE_FILE, 'utf8')) as VersionCache;
+    if (!existsSync(cacheFile())) return null;
+    const cache = JSON.parse(readFileSync(cacheFile(), 'utf8')) as Partial<VersionCache>;
+    if (typeof cache?.checkedAt !== 'number' || !isValidVersion(cache.latestVersion)) return null;
+    // A cache written by an older CLI has a download URL but no digest: stale, fetch again.
+    if (cache.downloadUrl !== undefined && (typeof cache.downloadUrl !== 'string' || !isValidDigest(cache.digest))) {
+      return null;
     }
+
+    return cache as VersionCache;
   } catch {}
 
   return null;
 }
 
 function saveCache(cache: VersionCache): void {
-  ensureDir(UPDATE_DIR);
-  writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2));
+  ensureDir(updateDir());
+  writeFileSync(cacheFile(), JSON.stringify(cache, null, 2));
 }
 
 function isCacheValid(cache: null | VersionCache): boolean {
@@ -145,6 +225,7 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
   if (isCacheValid(cache) && cache) {
     return {
       currentVersion,
+      digest: cache.digest,
       downloadUrl: cache.downloadUrl,
       latestVersion: cache.latestVersion,
       updateAvailable: compareVersions(cache.latestVersion, currentVersion) > 0,
@@ -152,7 +233,7 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
   }
   
   const release = await fetchLatestRelease();
-  if (!release) {
+  if (!release || typeof release.tag_name !== 'string' || !isValidVersion(release.tag_name.replace(/^v/, ''))) {
     return {
       currentVersion,
       latestVersion: currentVersion,
@@ -161,112 +242,230 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
   }
   
   const latestVersion = release.tag_name.replace(/^v/, '');
-  const asset = findAssetForPlatform(release.assets);
+  const asset = findAssetForPlatform(Array.isArray(release.assets) ? release.assets : []);
+  // Without GitHub's SHA-256 for the asset there is nothing to verify a download against,
+  // so it is not offered at all.
+  const verified = asset && isValidDigest(asset.digest) && typeof asset.browser_download_url === 'string'
+    ? { digest: asset.digest, downloadUrl: asset.browser_download_url }
+    : {};
   
   const newCache: VersionCache = {
     checkedAt: Date.now(),
-    downloadUrl: asset?.browser_download_url,
+    ...verified,
     latestVersion,
   };
-  saveCache(newCache);
+  try { saveCache(newCache); } catch {}
   
   return {
     currentVersion,
-    downloadUrl: asset?.browser_download_url,
+    ...verified,
     latestVersion,
     updateAvailable: compareVersions(latestVersion, currentVersion) > 0,
   };
 }
 
-export function downloadUpdateInBackground(downloadUrl: string, version: string): void {
-  ensureDir(UPDATE_DIR);
-  ensureDir(VERSIONS_DIR);
-  
-  const tarballPath = join(UPDATE_DIR, `ethos-v${version}.tar.gz`);
-  const extractDir = join(VERSIONS_DIR, `v${version}`);
-  
-  const script = `
-    const https = require('https');
-    const fs = require('fs');
-    const { execSync } = require('child_process');
-    const path = require('path');
-    
-    const url = '${downloadUrl}';
-    const tarball = '${tarballPath}';
-    const extractDir = '${extractDir}';
-    const pendingFile = '${PENDING_FILE}';
-    
-    function download(url, dest, redirects = 0) {
-      if (redirects > 5) process.exit(1);
-      
-      const file = fs.createWriteStream(dest);
-      const protocol = url.startsWith('https') ? require('https') : require('http');
-      
-      protocol.get(url, (response) => {
-        if (response.statusCode >= 300 && response.statusCode < 400 && response.headers.location) {
-          file.close();
-          fs.unlinkSync(dest);
-          download(response.headers.location, dest, redirects + 1);
-          return;
-        }
-        
-        response.pipe(file);
-        file.on('finish', () => {
-          file.close();
-          try {
-            fs.mkdirSync(extractDir, { recursive: true });
-            execSync('tar -xzf ' + tarball + ' -C ' + extractDir + ' --strip-components=1', { stdio: 'ignore' });
-            fs.unlinkSync(tarball);
-            fs.writeFileSync(pendingFile, JSON.stringify({ version: '${version}', path: extractDir }));
-          } catch (e) {
-            process.exit(1);
-          }
-        });
-      }).on('error', () => {
-        fs.unlink(dest, () => {});
-        process.exit(1);
-      });
+function checkDownloadUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('Refusing download: not a valid URL');
+  }
+
+  if (url.protocol !== 'https:') {
+    throw new Error(`Refusing download: ${url.protocol}//${url.host} is not HTTPS`);
+  }
+
+  if (!DOWNLOAD_HOSTS.includes(url.hostname) || url.port !== '' || url.username !== '' || url.password !== '') {
+    throw new Error(`Refusing download: ${url.host} is not a GitHub release host`);
+  }
+
+  return url;
+}
+
+/**
+ * Downloads the tarball to `dest`: HTTPS and a known GitHub host on every hop,
+ * a final 200, and a SHA-256 equal to the digest GitHub's release API gave.
+ */
+async function downloadVerified(release: ReleaseDownload, dest: string, fetchImpl: typeof fetch): Promise<void> {
+  let url = checkDownloadUrl(release.downloadUrl);
+  if (url.hostname !== 'github.com' || !url.pathname.startsWith(`/${GITHUB_REPO}/releases/download/v${release.version}/`)) {
+    throw new Error('Refusing download: not a release asset of this version');
+  }
+
+  let response: Response;
+  for (let hop = 0; ; hop++) {
+    // eslint-disable-next-line no-await-in-loop -- redirect hops are followed one at a time, each checked first
+    response = await fetchImpl(url, {
+      headers: { 'User-Agent': 'ethos-cli' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+    });
+    if (response.status < 300 || response.status >= 400) break;
+
+    const location = response.headers.get('location');
+    if (!location) throw new Error(`Download failed: HTTP ${response.status} without a location`);
+    if (hop >= MAX_REDIRECTS) throw new Error('Download failed: too many redirects');
+    // eslint-disable-next-line no-await-in-loop -- see above
+    await response.body?.cancel().catch(() => {});
+    url = checkDownloadUrl(new URL(location, url).href);
+  }
+
+  if (response.status !== 200 || !response.body) {
+    throw new Error(`Download failed: HTTP ${response.status}`);
+  }
+
+  const hash = createHash('sha256');
+  const fd = openSync(dest, 'wx', 0o600);
+  let size = 0;
+  try {
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      size += chunk.byteLength;
+      if (size > MAX_DOWNLOAD_BYTES) throw new Error('Download failed: the file is too large');
+      hash.update(chunk);
+      writeSync(fd, chunk);
     }
-    
-    download(url, tarball);
-  `;
-  
-  const child = spawn(process.execPath, ['-e', script], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
+  } finally {
+    closeSync(fd);
+  }
+
+  const actual = `sha256:${hash.digest('hex')}`;
+  if (actual !== release.digest) {
+    throw new Error(`Refusing update: SHA-256 mismatch (expected ${release.digest}, got ${actual})`);
+  }
+}
+
+/**
+ * Downloads, verifies and unpacks a release into ~/.ethos/versions/v<version>.
+ * Everything happens in a private folder under ~/.ethos/updates; the version
+ * folder appears only once the tarball has verified and extracted completely.
+ * Throws on any failure, leaving the installed version and `current` as they were.
+ */
+export async function installRelease(release: ReleaseDownload, fetchImpl: typeof fetch = fetch): Promise<string> {
+  if (!isValidVersion(release.version)) throw new Error('Refusing update: malformed version');
+  if (!isValidDigest(release.digest)) {
+    throw new Error('Refusing update: the release has no SHA-256 digest to verify the download against');
+  }
+
+  if (typeof release.downloadUrl !== 'string') throw new Error('Refusing download: not a valid URL');
+
+  const target = versionDir(release.version);
+  mkdirSync(updateDir(), { recursive: true });
+  mkdirSync(versionsDir(), { recursive: true });
+
+  // mkdtemp: random name, mode 0700, on the same filesystem as versions/ so the final move is a rename.
+  const work = mkdtempSync(join(updateDir(), 'download-'));
+  try {
+    const tarball = join(work, 'ethos.tar.gz');
+    await downloadVerified(release, tarball, fetchImpl);
+
+    const staging = join(work, 'staging');
+    mkdirSync(staging);
+    const tar = spawnSync('tar', ['-xzf', tarball, '-C', staging, '--strip-components=1'], { stdio: 'ignore' });
+    if (tar.error || tar.status !== 0) throw new Error('Update failed: could not extract the download');
+    if (!runScript(staging)) throw new Error('Update failed: the download is not a complete Ethos CLI');
+
+    const previous = join(work, 'previous');
+    const hadPrevious = existsSync(target);
+    if (hadPrevious) renameSync(target, previous);
+    try {
+      renameSync(staging, target);
+    } catch (error) {
+      if (hadPrevious) renameSync(previous, target);
+      throw error;
+    }
+
+    return target;
+  } finally {
+    rmSync(work, { force: true, recursive: true });
+  }
+}
+
+export function writePendingUpdate(version: string): void {
+  if (!isValidVersion(version)) throw new Error('Refusing update: malformed version');
+  const tmp = `${pendingFile()}.${randomBytes(6).toString('hex')}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ path: versionDir(version), version }));
+  renameSync(tmp, pendingFile());
+}
+
+/**
+ * Starts the detached downloader (background.js next to this file). The URL,
+ * version and digest travel as arguments, never inside code or a shell string.
+ */
+export function downloadUpdateInBackground(release: ReleaseDownload): void {
+  if (!isValidVersion(release.version) || !isValidDigest(release.digest)) return;
+
+  try {
+    const script = fileURLToPath(new URL('background.js', import.meta.url));
+    const child = spawn(process.execPath, [script, release.version, release.downloadUrl, release.digest], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.on('error', () => {});
+    child.unref();
+  } catch {}
 }
 
 export function getPendingUpdate(): null | { path: string; version: string; } {
+  const file = pendingFile();
   try {
-    if (!existsSync(PENDING_FILE)) return null;
-    
-    const data = JSON.parse(readFileSync(PENDING_FILE, 'utf8'));
-    if (existsSync(data.path)) return data;
-    
-    unlinkSync(PENDING_FILE);
+    if (!existsSync(file)) return null;
+  } catch {
+    return null;
+  }
+
+  try {
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    // Only the folder installRelease would have made for that version is accepted,
+    // and it has to be a real folder there, not a link pointing somewhere else.
+    if (
+      data !== null
+      && typeof data === 'object'
+      && isValidVersion(data.version)
+      && data.path === versionDir(data.version)
+      && lstatSync(data.path).isDirectory()
+    ) {
+      return { path: data.path, version: data.version };
+    }
   } catch {}
 
+  try { unlinkSync(file); } catch {}
   return null;
 }
 
-export function applyPendingUpdate(): boolean {
+/** Points ~/.ethos/current at an installed version; the link is replaced in one rename. */
+export function activateVersion(version: string): void {
+  if (!isValidVersion(version)) throw new Error('Refusing update: malformed version');
+  const target = versionDir(version);
+  if (!lstatSync(target).isDirectory()) throw new Error(`v${version} is not installed`);
+
+  const link = currentLink();
+  const tmp = `${link}.${randomBytes(6).toString('hex')}.tmp`;
+  symlinkSync(target, tmp);
+  try {
+    renameSync(tmp, link);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+
+  refreshEthosBinSymlink();
+}
+
+export function applyPendingUpdate(execPath: string = process.execPath): boolean {
   const pending = getPendingUpdate();
   if (!pending) return false;
   
   // Check managed install FIRST (bundled node path contains 'node')
-  const isManagedInstall = process.execPath.startsWith(ETHOS_HOME);
+  const isManagedInstall = execPath.startsWith(ethosHome);
   if (!isManagedInstall) {
-    try { unlinkSync(PENDING_FILE); } catch {}
+    try { unlinkSync(pendingFile()); } catch {}
     return false;
   }
   
   try {
-    if (existsSync(CURRENT_LINK)) unlinkSync(CURRENT_LINK);
-    symlinkSync(pending.path, CURRENT_LINK);
-    refreshEthosBinSymlink();
-    unlinkSync(PENDING_FILE);
+    activateVersion(pending.version);
+    unlinkSync(pendingFile());
     cleanupOldVersions(pending.version);
     return true;
   } catch {
@@ -274,14 +473,48 @@ export function applyPendingUpdate(): boolean {
   }
 }
 
+function runScript(versionRoot: string): null | string {
+  // oclif's tarball ships our bin/run.js; its own launchers call it as bin/run.
+  for (const name of ['run.js', 'run']) {
+    const candidate = join(versionRoot, 'bin', name);
+    if (existsSync(candidate)) return candidate;
+  }
+
+  return null;
+}
+
+/**
+ * Runs the user's command again on the version `current` now points to, with
+ * that version's bundled node (bin/node, bin/node.exe on Windows) and run
+ * script. Arguments go as an argv array with no shell, so they arrive as typed.
+ * Returns the exit status to pass on: the child's own, or 1 when it was killed
+ * by a signal or could not be started.
+ */
+export function rerunWithNewVersion(args: string[]): number {
+  const root = currentLink();
+  const node = join(root, 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
+  const script = runScript(root);
+  if (!script) return 1;
+
+  const result = spawnSync(node, [script, ...args], {
+    env: { ...process.env, ETHOS_SKIP_UPDATE_CHECK: '1' },
+    shell: false,
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+
+  if (result.error || result.signal || typeof result.status !== 'number') return 1;
+  return result.status;
+}
+
 function cleanupOldVersions(keepVersion: string): void {
   try {
-    if (!existsSync(VERSIONS_DIR)) return;
+    if (!existsSync(versionsDir())) return;
     
-    const versions = readdirSync(VERSIONS_DIR);
+    const versions = readdirSync(versionsDir());
     for (const ver of versions) {
       if (ver !== `v${keepVersion}` && ver !== keepVersion) {
-        const verPath = join(VERSIONS_DIR, ver);
+        const verPath = join(versionsDir(), ver);
         rmSync(verPath, { force: true, recursive: true });
       }
     }
@@ -290,13 +523,13 @@ function cleanupOldVersions(keepVersion: string): void {
 
 export function clearUpdateData(): void {
   try {
-    if (existsSync(CACHE_FILE)) unlinkSync(CACHE_FILE);
-    if (existsSync(PENDING_FILE)) unlinkSync(PENDING_FILE);
+    if (existsSync(cacheFile())) unlinkSync(cacheFile());
+    if (existsSync(pendingFile())) unlinkSync(pendingFile());
   } catch {}
 }
 
 export function getInstallPath(): string {
-  return ETHOS_HOME;
+  return ethosHome;
 }
 
 export type InstallMethod = 'curl' | 'dev' | 'homebrew' | 'npm' | 'unknown';
@@ -311,7 +544,7 @@ export function detectInstallMethod(): InstallInfo {
   const {execPath} = process;
   
   // Check managed install FIRST (curl installer puts binaries in ~/.ethos/)
-  if (execPath.startsWith(ETHOS_HOME)) {
+  if (execPath.startsWith(ethosHome)) {
     return {
       method: 'curl',
       supportsAutoUpdate: true,
