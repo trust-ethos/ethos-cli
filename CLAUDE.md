@@ -302,6 +302,8 @@ For curl/tarball installs, the CLI auto-updates:
 2. Downloads new version in background
 3. Applies update on next CLI run
 
+A download (background updater, `ethos update`, `scripts/install.sh`) is installed only when its SHA-256 equals the digest GitHub's release API lists for that asset; temporary files stay in `~/.ethos/updates/`.
+
 Update data stored in `~/.ethos/`:
 - `versions/` - Installed versions
 - `updates/` - Download cache

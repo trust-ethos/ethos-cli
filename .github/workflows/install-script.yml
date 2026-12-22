@@ -1,0 +1,66 @@
+name: Real install
+
+# Runs the installer and the updater against the real latest GitHub release.
+# Unit tests use fakes; this is the only place the real download is exercised.
+on:
+  pull_request:
+    paths:
+      - scripts/install.sh
+      - src/lib/update/**
+      - .github/workflows/install-script.yml
+      - test/e2e/real-install.sh
+      - test/e2e/real-update.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  real-install:
+    name: Real install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # A fresh HOME, SHELL=/bin/sh and ETHOS_SKIP_UPDATE_CHECK=1 are set inside the script.
+      - name: install.sh installs the latest release and ethos --version runs
+        run: sh test/e2e/real-install.sh
+
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Build
+        run: bun run build
+
+      - name: The built updater downloads, verifies and unpacks the latest release
+        run: node test/e2e/real-update.mjs
+
+  # install.sh's wget path, with a real wget and no curl.
+  wget-only:
+    name: Real install (Debian, wget without curl)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: debian:stable-slim
+    steps:
+      - name: Install wget, and make sure there is no curl
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends wget ca-certificates
+          if command -v curl; then
+            echo "curl is installed: this leg would not test wget"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: install.sh installs the latest release and ethos --version runs
+        run: sh test/e2e/real-install.sh
