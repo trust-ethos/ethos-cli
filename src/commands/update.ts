@@ -3,10 +3,10 @@ import { execSync } from 'node:child_process';
 import pc from 'picocolors';
 
 import {
+  activateVersion,
   checkForUpdate,
   detectInstallMethod,
-  getInstallPath,
-  refreshEthosBinSymlink,
+  installRelease,
 } from '../lib/update/index.js';
 
 export default class Update extends Command {
@@ -39,7 +39,7 @@ static flags = {
 
     switch (installInfo.method) {
       case 'curl': {
-        await this.updateCurl(updateInfo.latestVersion, updateInfo.downloadUrl);
+        await this.updateCurl(updateInfo.latestVersion, updateInfo.downloadUrl, updateInfo.digest);
         break;
       }
 
@@ -66,34 +66,35 @@ static flags = {
     }
   }
 
-  private async updateCurl(version: string, downloadUrl?: string): Promise<void> {
-    if (!downloadUrl) {
-      this.log(pc.red('Could not find download URL'));
+  private async updateCurl(version: string, downloadUrl?: string, digest?: string): Promise<void> {
+    if (!downloadUrl || !digest) {
+      this.log(pc.red('Could not find a download with a SHA-256 digest for this platform. Nothing was installed.'));
+      this.exit(1);
       return;
     }
 
-    const installPath = getInstallPath();
-    
     this.log(`Downloading v${version}...`);
-    
+
+    let failure: string | undefined;
     try {
-      const tarball = `/tmp/ethos-v${version}.tar.gz`;
-      const extractDir = `${installPath}/versions/v${version}`;
-      
-      execSync(`curl -fsSL "${downloadUrl}" -o "${tarball}"`, { stdio: 'inherit' });
-      execSync(`mkdir -p "${extractDir}"`, { stdio: 'ignore' });
-      execSync(`tar -xzf "${tarball}" -C "${extractDir}" --strip-components=1`, { stdio: 'ignore' });
-      execSync(`rm -f "${tarball}"`, { stdio: 'ignore' });
-      execSync(`rm -f "${installPath}/current"`, { stdio: 'ignore' });
-      execSync(`ln -sf "${extractDir}" "${installPath}/current"`, { stdio: 'ignore' });
-      refreshEthosBinSymlink();
-      
-      this.log(pc.green(`Updated to v${version}`));
-      this.log(pc.dim('Restart your terminal or run a new ethos command to use the new version.'));
-    } catch {
-      this.log(pc.red('Update failed. Try reinstalling:'));
-      this.log(pc.dim('curl -fsSL https://raw.githubusercontent.com/trust-ethos/ethos-cli/main/scripts/install.sh | sh'));
+      // Verified against the release's SHA-256 and unpacked aside; the installed
+      // version and the `current` link are only touched once that has worked.
+      await installRelease({ digest, downloadUrl, version });
+      activateVersion(version);
+    } catch (error) {
+      failure = error instanceof Error ? error.message : String(error);
     }
+
+    if (failure !== undefined) {
+      this.log(pc.red(`Update failed: ${failure}`));
+      this.log(pc.dim('Your installed version was left as it was. To reinstall:'));
+      this.log(pc.dim('curl -fsSL https://raw.githubusercontent.com/trust-ethos/ethos-cli/main/scripts/install.sh | sh'));
+      this.exit(1);
+      return;
+    }
+
+    this.log(pc.green(`Updated to v${version}`));
+    this.log(pc.dim('Restart your terminal or run a new ethos command to use the new version.'));
   }
 
   private updateHomebrew(): void {
