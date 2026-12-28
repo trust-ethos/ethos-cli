@@ -1,5 +1,4 @@
 import { Hook } from '@oclif/core';
-import { execSync } from 'node:child_process';
 import pc from 'picocolors';
 
 import {
@@ -8,6 +7,7 @@ import {
   detectInstallMethod,
   downloadUpdateInBackground,
   getPendingUpdate,
+  rerunWithNewVersion,
 } from '../lib/update/index.js';
 
 const hook: Hook<'init'> = async function () {
@@ -17,16 +17,12 @@ const hook: Hook<'init'> = async function () {
     const applied = applyPendingUpdate();
     if (applied) {
       this.log(pc.green(`Updated to v${pending.version}`));
-      const args = process.argv.slice(2);
-      try {
-        execSync(`"${process.execPath}" ${args.map(a => `"${a}"`).join(' ')}`, { 
-          env: { ...process.env, ETHOS_SKIP_UPDATE_CHECK: '1' },
-          stdio: 'inherit',
-        });
-      } catch {}
+      // Hand the same arguments to the new version: its own node and run script,
+      // no shell, and its exit status becomes ours.
+      const status = rerunWithNewVersion(process.argv.slice(2));
 
       // eslint-disable-next-line n/no-process-exit, unicorn/no-process-exit -- Exit after re-executing updated CLI
-      process.exit(0);
+      process.exit(status);
     }
   }
   
@@ -38,8 +34,8 @@ const hook: Hook<'init'> = async function () {
     .then((info) => {
       if (!info.updateAvailable) return;
       
-      if (installInfo.supportsAutoUpdate && info.downloadUrl) {
-        downloadUpdateInBackground(info.downloadUrl, info.latestVersion);
+      if (installInfo.supportsAutoUpdate && info.downloadUrl && info.digest) {
+        downloadUpdateInBackground({ digest: info.digest, downloadUrl: info.downloadUrl, version: info.latestVersion });
       } else if (installInfo.method !== 'dev') {
         this.log('');
         this.log(pc.yellow(`Update available: v${info.currentVersion} → v${info.latestVersion}`));
